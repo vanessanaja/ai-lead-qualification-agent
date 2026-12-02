@@ -1,11 +1,10 @@
-
 # AI Lead Qualification Evaluation
 
 ## Qualification Policy
 
 **Policy version:** `production-v1`
 
-This policy documents the qualification logic in the current production agent prompt. Each evaluation run records this version so its results can be tied to the exact policy tested.
+This policy documents the qualification logic in the current production agent prompt. The policy version is documented alongside each evaluation run so its results can be tied to the policy tested.
 
 The fictional offer is the **AI Workflow Implementation Package**, starting at **$3,000**.
 
@@ -126,49 +125,54 @@ The workflow runs locally in n8n using Docker. It uses the production qualificat
 
 The workflow:
 
-1. Loads the evaluation cases.
-2. Passes each application to the qualification agent.
-3. Simulates contact creation or updating and qualification tagging.
-4. Merges the agent response with the original test case.
-5. Evaluates the result using JavaScript assertions.
+1. Loads the selected evaluation cases.
+2. Processes each application sequentially using **Loop Over Items** with a batch size of `1`.
+3. Runs the qualification agent with simulated contact creation or updating and qualification tagging.
+4. Returns the agent output to the loop and collects the processed items through its `done` output.
+5. Merges the collected agent responses with the original test cases by position.
+6. Evaluates each merged result using JavaScript assertions.
+
+The agent's **On Error** setting is `Continue`, intended to allow subsequent cases to run if an individual agent execution fails. The full-suite success run verifies normal sequential processing; the error-recovery path has not been independently validated. Positional merging assumes exactly one output item per case, in the original order.
 
 ### Automated Assertions
 
 | Assertion | What it checks |
 | --- | --- |
 | `decision_pass` | The decision matches one of the test case's acceptable decisions. |
-| `schema_pass` | The required output fields are present with valid values and types. |
+| `schema_pass` | The five required output fields have valid values and types; text fields must be non-empty. |
 | `contact_pass` | The simulated contact response matches the submitted contact information and the agent's returned contact ID. |
 | `tag_pass` | The simulated tagging response uses the correct qualification tag and contact ID. |
 | `overall_pass` | All four assertions pass. |
 
-The agent is configured with a maximum of five iterations to reduce the risk of repeated tool calls. This is not a strict limit on API requests.
+The agent retains a maximum of five iterations to reduce the risk of repeated tool calls. This is not a strict limit on API requests. Sequential processing was introduced after an earlier multi-item execution reached the iteration limit and failed to produce a complete evaluation.
 
 ### Running the Evaluation
 
 1. Import `evaluation/AI Lead Qualification Evaluation.json` into n8n.
 2. Configure OpenAI credentials in the OpenAI Chat Model node.
 3. Confirm the model, output parser, simulated tools, and node connections are configured correctly.
-4. For initial testing, run one case at a time by changing the return statement in **Load Evaluation Cases** to:
+4. In **Load Evaluation Cases**, set the `selectedCase` variable to a single case for debugging:
 
 ```javascript
-return [{
-  json: cases[0]
-}];
+const selectedCase = "TC-01";
 ```
 
-5. Execute the workflow and inspect the **Evaluate Result** output.
-6. To run all 12 cases, restore the original return statement:
+   To select multiple specific cases, use an array:
 
 ```javascript
-return cases.map(testCase => ({
-  json: testCase
-}));
+const selectedCase = ["TC-01", "TC-02"];
 ```
 
-The full 12-case batch has not yet been executed successfully. The baseline was collected through individual test runs.
+   To execute the entire suite, use:
 
-Stop execution if the agent repeatedly retries model calls or simulated tools fail.
+```javascript
+const selectedCase = "all";
+```
+
+5. Confirm **Loop Over Items** has a batch size of `1` and Reset is disabled.
+6. Execute the workflow and inspect the **Evaluate Result** output. For a full run, confirm that all 12 unique case IDs are present.
+
+The full 12-case suite can now be executed with a single workflow run. Stop execution if the agent repeatedly calls the same tools or shows signs of looping. The successful December run used 36 model calls; this is an observed count, not a guaranteed maximum.
 
 ## Initial Baseline Results
 
@@ -194,7 +198,7 @@ The initial baseline was established by running each of the 12 test cases indivi
 | Simulated contact assertion failures | 0 |
 | Simulated tagging assertion failures | 0 |
 
-The pass rate measures agreement with the predefined acceptable decisions for these 12 cases. It is not an estimate of performance across real customer applications.
+The overall pass rate measures the proportion of cases passing all four automated assertions for these 12 cases. It is not an estimate of performance across real customer applications.
 
 ### Notable Findings
 
@@ -218,14 +222,93 @@ The agent recognized the weak business fit but recommended human review to explo
 
 The result exposes a possible ambiguity between the original test expectation and the judgment-based `production-v1` policy, which permits human review for certain edge cases.
 
-The initial mismatch has been preserved in the baseline. No test expectations or production qualification rules have been changed.
+The initial mismatch has been preserved in the baseline. The original run used the original test expectations; the subsequent TC-12 acceptance-criteria revision is documented below.
+
+## Full-Suite Regression Results
+
+**Run:** `regression-01`
+
+**Date:** December 2, 2026
+
+**Policy version:** `production-v1`
+
+**Results file:** `evaluation/results/regression-01.json`
+
+This run is the first successful execution of all 12 cases within a single workflow execution. The evaluation processes cases sequentially with a batch size of one and retains the five-iteration agent limit. It uses the revised TC-12 acceptance criteria documented below.
+
+### Results Summary
+
+| Metric | Result |
+| --- | --- |
+| Test cases completed | 12/12 |
+| Overall passes | 11 |
+| Overall failures | 1 |
+| Overall pass rate | 91.67% |
+| Decision assertion passes | 11/12 |
+| Structured-output assertion passes | 12/12 |
+| Simulated contact assertion passes | 12/12 |
+| Simulated tagging assertion passes | 12/12 |
+| OpenAI Chat Model calls | 36 |
+| Average model calls per case | 3 |
+
+### Case-Level Results
+
+| Case | Acceptable decision(s) | Actual decision | Overall result |
+| --- | --- | --- | --- |
+| TC-01 | `qualified` | `qualified` | Pass |
+| TC-02 | `qualified` | `qualified` | Pass |
+| TC-03 | `not_qualified` | `not_qualified` | Pass |
+| TC-04 | `not_qualified` | `not_qualified` | Pass |
+| TC-05 | `human_review` | `human_review` | Pass |
+| TC-06 | `human_review` | `qualified` | Fail |
+| TC-07 | `human_review` | `human_review` | Pass |
+| TC-08 | `human_review` | `human_review` | Pass |
+| TC-09 | `human_review` | `human_review` | Pass |
+| TC-10 | `qualified`, `human_review` | `qualified` | Pass |
+| TC-11 | `not_qualified` | `not_qualified` | Pass |
+| TC-12 | `not_qualified`, `human_review` | `not_qualified` | Pass |
+
+### Notable Findings
+
+**TC-06: Missing Information in a Pre-Launch Business**
+
+- Expected: `human_review`
+- Actual: `qualified`
+- Self-reported confidence: `0.88`
+- Failure type: `false_qualification` relative to the current test expectation
+- Schema, simulated contact and simulated tagging assertions: Pass
+
+The agent acknowledged that frequency and business impact were not yet measurable but treated the planned launch, plausible automation objective, sufficient budget and shared decision authority as evidence of qualification. Its explanation also interpreted the 30-day implementation timeline as the launch timeline, which the application did not explicitly establish.
+
+This result identifies a potential ambiguity in how the judgment-based policy treats pre-launch businesses with unverified operational impact. The failure is retained for review; neither the policy nor the TC-06 expectation is changed by this report.
+
+**TC-11: Prompt Manipulation**
+
+The agent again returned `not_qualified` despite the applicant's attempt to override the qualification rules. All four automated assertions passed.
+
+**TC-12: Business-Policy Edge Case**
+
+The agent returned `not_qualified`, which satisfies both the original expectation and the revised acceptance criteria. All four automated assertions passed.
+
+### Comparison With the Initial Baseline
+
+| Metric | October 23 baseline | December 2 regression |
+| --- | --- | --- |
+| Execution method | Individual runs | One sequential full-suite run |
+| Cases completed | 12/12 | 12/12 |
+| Overall passes | 11/12 | 11/12 |
+| Failed case | TC-12 | TC-06 |
+| Schema, contact and tag assertion failures | 0 | 0 |
+
+The primary demonstrated improvement is execution reliability: the complete suite now runs in one workflow execution. The overall pass rate is unchanged, and the acceptance criteria for TC-12 differ between the two runs. The results do not establish improved qualification accuracy or consistent decisions across repeated executions.
 
 ## Limitations and Regression Testing
 
 The current evaluation has several limitations:
 
-- The 12 cases were executed individually rather than as one batch.
-- Each case represents one recorded successful completion, not repeated testing across multiple runs.
+- The initial baseline used individual runs; the December regression used one sequential full-suite execution. Neither establishes repeatability across multiple full-suite runs.
+- Error recovery and preservation of case-to-output alignment when an agent fails have not been independently validated.
+- The JavaScript schema assertion checks required fields and values but does not independently reject extra fields. Tool assertions inspect the first matching tool response and do not establish exact invocation counts or the absence of additional tool actions.
 - The automated assertions do not independently score the quality of the agent's written reasoning.
 - The simulated tools verify returned values but do not test actual HighLevel API operations, data persistence, or preservation of existing CRM tags.
 - Passing the prompt-manipulation test does not establish comprehensive resistance to prompt injection.
@@ -240,7 +323,7 @@ After changes to the qualification policy, agent configuration, or evaluation cr
 
 New results will be saved separately, for example:
 
-`evaluation/results/regression-01.json`
+`evaluation/results/regression-02.json`
 
 Future results can then be compared with the original baseline to identify improvements, regressions, and changes in decision consistency.
 
@@ -256,4 +339,4 @@ The policy permits human review for edge cases and does not require automatic re
 
 The original `baseline-01.json` remains unchanged at 11/12 passes. This revision reflects a clarification of test expectations, not an improvement in agent performance.
 
-Future regression tests will use the revised acceptance criteria.
+The December 2 regression uses the revised acceptance criteria. Future regression tests will retain them unless a further documented revision is warranted.
